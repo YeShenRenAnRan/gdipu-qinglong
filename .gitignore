@@ -1,0 +1,10 @@
+# 本地凭据 / 抓包 / 日志，请勿提交
+token.txt
+.env
+*.log
+node_modules/
+
+# 抓包与导出文件（可能包含个人 JWT）
+capture*.txt
+request*.txt
+decrypted_response*.json
