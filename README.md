@@ -16,11 +16,13 @@
 | --- | --- | --- |
 | [`gdipu_activity_list.js`](gdipu_activity_list.js) | 查活动、查报名时间、获取活动 `wid` | 未来 30 天活动列表；关键词 / 日期 / 仅报名中筛选；`--enroll` 报名时间表；`--json`；`--capture` 离线解码抓包 |
 | [`gdipu_activity_enroll.js`](gdipu_activity_enroll.js) | 卡点抢活动报名 | 多账号自动登录、服务器对时、按报名开始时间分波并发、自动通过 Cap 人机验证、开炸前复核、通知推送、演练模式 |
+| [`gdipu_cap_check.js`](gdipu_cap_check.js) | 检查 Cap 验证服务与上游是否有更新 | 学校 challenge / JWT / 静态资源哈希检查、实际求解测试、上游 releases / commit 检查、与基线及上次状态对比、变化通知；不需要账号密码 |
 
 - **单文件、零第三方依赖**：只使用 Node.js 内置模块（`crypto` / `zlib` / `os` / `worker_threads` / `fetch`），不需要 `npm install`。
 - **多账号**：`GDIPU_USER` / `GDIPU_PASS` 用 `&` 或换行分隔，一一对应。
 - **统一前缀**：所有环境变量统一使用 `GDIPU_` 前缀（旧版 `GDIP_` 前缀已废弃，升级时请一并修改）。
 - **自动过人机验证**：内置 Cap 盾求解逻辑，支持新协议 SHA-256 PoW 与旧协议 hashwx，报名前多线程预热一次性 `capToken` 池。
+- **Cap 更新监控**：`gdipu_cap_check.js` 可定时检查学校验证服务与上游 [`tiagozip/cap`](https://github.com/tiagozip/cap) 是否有变化，只在变化或异常时提醒。
 - **通知**：调用青龙内置通知（兼容旧版 `$notification` 与新版 `QLAPI.systemNotify`），也可通过 `GDIPU_NOTIFY_CMD` 自定义通知命令。
 - **安全默认**：支持 `GDIPU_DRY_RUN=1` 演练模式，不实际发送报名请求。
 
@@ -32,10 +34,13 @@
 gdipu-qinglong/
 ├── gdipu_activity_list.js    # 活动列表 / 报名时间查询 / 获取 wid
 ├── gdipu_activity_enroll.js  # 卡点抢活动报名（含自动 Cap 人机验证）
+├── gdipu_cap_check.js        # Cap 更新检查（可选，不需要账号密码）
 ├── README.md                 # 使用说明
 ├── LICENSE                   # MIT License
 └── .gitignore
 ```
+
+> 运行 Cap 检查脚本后，会在脚本目录生成 `gdipu_cap_check_state.json`（只保存版本、哈希和时间等状态元数据），该文件已加入 `.gitignore`，不会提交到仓库。
 
 ---
 
@@ -44,6 +49,7 @@ gdipu-qinglong/
 - **Node.js 18 或更高版本**（青龙面板自带 Node.js；本地运行请先执行 `node -v` 确认）。
 - 已部署的青龙面板（[whyour/qinglong](https://github.com/whyour/qinglong)）。
 - 网络可以访问学校网关 `zhxygateway.gdipu.edu.cn` 和验证服务 `verify.gdipu.edu.cn`。
+- 运行 Cap 更新检查脚本还需要能访问 `api.github.com`（可选配置 `GITHUB_TOKEN` 避免匿名限流）。
 - 不需要安装任何 npm 依赖。
 
 ---
@@ -57,9 +63,10 @@ gdipu-qinglong/
 **方式 A：面板上传（推荐，最简单）**
 
 1. 打开青龙面板 → 左侧「脚本管理」。
-2. 在脚本根目录上传（或新建并粘贴）以下两个文件：
+2. 在脚本根目录上传（或新建并粘贴）以下三个文件：
    - `gdipu_activity_list.js`
    - `gdipu_activity_enroll.js`
+   - `gdipu_cap_check.js`（可选，用于检查 Cap 是否更新）
 3. 如果放进子目录（例如 `gdipu-qinglong/`），后续任务命令要写成 `task gdipu-qinglong/gdipu_activity_enroll.js`。
 
 **方式 B：订阅管理拉取（适合后续自动更新）**
@@ -233,6 +240,24 @@ task gdipu_activity_enroll.js now
 - 如果配置了青龙通知（系统设置 → 通知设置），脚本会在抢到 / 未抢到 / 暂停时发送通知。
 - 没有抢到时可查看日志中的失败原因：`FULL`（名额已满）、`EARLY`（未到时间）、`CLOSED`（已截止）、`TIMEOUT`（等待 capToken 超时）等。
 
+### 第 7 步：定期检查 Cap 是否更新（可选）
+
+如果担心学校升级验证服务导致脚本失效，可以再建一个检查任务：
+
+| 字段 | 填写内容 |
+| --- | --- |
+| 名称 | `广轻 Cap 更新检查` |
+| 命令 | `task gdipu_cap_check.js` |
+| 定时规则 | `0 9 * * *`（每天 09:00 检查一次，可按需调整） |
+
+这个脚本不需要 `GDIPU_USER` / `GDIPU_PASS` / `GDIPU_WID`，只访问公开接口。默认情况下：
+
+- 第一次运行会记录当前状态；如果一切正常且与发布基线一致，不会发送通知；
+- 之后只在检测到变化、与发布基线不一致或检查异常时通知；
+- 如果同目录存在 `gdipu_activity_enroll.js`，会自动实际求解一次 `capToken` 做验证（约 1 秒）；没有该文件时会跳过，不会报错。
+
+更详细的检查项、环境变量和输出说明见 [Cap 更新检查脚本](#cap-更新检查脚本)。
+
 ---
 
 ## 完整时间线（示例）
@@ -302,6 +327,89 @@ task gdipu_activity_enroll.js now
 
 ---
 
+## Cap 更新检查脚本
+
+`gdipu_cap_check.js` 用来判断「学校 Cap 有没有更新、当前报名脚本还能不能用」。它不参与抢活动，也不需要学号、密码或 JWT，可以单独定时运行。
+
+### 检查内容
+
+| 检查项 | 说明 |
+| --- | --- |
+| 学校 challenge 接口 | 请求 `GDIPU_CAP_ENDPOINT + challenge`，检查返回结构（`c / s / d`）、`behavior` 开关、JWT 字段、行为策略 `bh` 和站点 key `sk` |
+| 学校静态资源 | 下载 `/assets/widget.js`、`/assets/cap_wasm_bg.wasm`、`/assets/hashwx.wasm`，计算大小与 SHA-256 |
+| 脚本内嵌 wasm | 如果同目录有 `gdipu_activity_enroll.js`，对比脚本内嵌的 `cap_wasm_bg.wasm` / `hashwx.wasm` 与学校当前资源是否一致 |
+| Cap 求解测试 | 默认 `auto`：同目录有可求解的报名脚本时，实际用 1 个 worker 求解并兑换 1 个 `capToken`，验证当前协议仍可用 |
+| 上游版本 | 查询 [`tiagozip/cap`](https://github.com/tiagozip/cap) 的最新 releases（`capd` / `widget` / `capjs-core` / `gate`）与最新 commit |
+| 变化对比 | 与脚本内置的发布基线、上次检查的状态文件对比，列出发生变化的检查项 |
+
+> **学校版本和上游版本不一致是正常的。** 例如学校当前仍是 `widget 0.1.66`，而上游最新是 `0.1.69`，这表示学校还没升级，并不代表你的脚本需要立刻修改。脚本是否还能用，以「求解测试」结果为准。
+
+### 环境变量
+
+以下变量均为可选，不配置也能直接运行：
+
+| 变量名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `GDIPU_CAP_ENDPOINT` | `https://verify.gdipu.edu.cn/83f715a1c3/` | 学校 Cap 地址；与报名脚本共用 |
+| `GDIPU_CAP_ASSETS_BASE` | Endpoint 同源的 `/assets/` | 静态资源目录；学校更换资源路径时修改 |
+| `GDIPU_CAP_CHECK_SOLVE` | `auto` | `auto` = 有报名脚本就实际求解一次；`1` = 强制求解（缺少报名脚本会报错）；`0` = 跳过求解测试 |
+| `GDIPU_CAP_CHECK_NOTIFY` | `change` | `change` = 发现变化 / 基线不一致 / 异常时通知（首次运行与基线一致时不通知）；`always` = 每次运行都通知；`off` = 不通知 |
+| `GDIPU_CAP_CHECK_STATE` | 脚本目录 `gdipu_cap_check_state.json` | 状态文件路径；设为 `off` 可关闭状态记录（此时每次都会按首次运行处理） |
+| `GDIPU_CAP_CHECK_TIMEOUT` | `15000` | 单次 HTTP 请求超时（毫秒） |
+| `GDIPU_CAP_UPSTREAM` | `1` | `1` = 检查上游 GitHub releases / commit；`0` = 跳过上游检查 |
+| `GDIPU_CAP_UPSTREAM_REPO` | `tiagozip/cap` | 上游仓库；一般无需修改 |
+| `GITHUB_TOKEN` | 无 | 可选，GitHub 公开仓库只读 token 即可；不填时匿名调用 API 有每小时 60 次的限制 |
+| `GDIPU_NOTIFY_CMD` | 无 | 自定义通知命令；与报名脚本共用，例如 `notify` |
+
+### 输出示例
+
+```text
+═══ 广轻 Cap 更新检查 · 2026/12/26 15:18:24 ═══
+脚本版本 1.0.0 | 发布基线 2026-12-26 | 检查地址 https://verify.gdipu.edu.cn/83f715a1c3/
+
+【学校 Cap】
+  challenge: 200 OK | {c:80,s:32,d:4} | behavior=true | instrumentation 35968 字符
+  JWT: keys=bh,c,d,ei,exp,iat,n,s,sk | bh={"b":1,"s":0,"r":1,"th":0.75,"ag":0,"va":0} | sk=83f715a1c3
+  widget.js: 57588 B | sha256 897e168a9df0… | 基线一致 | 基线版本 0.1.66
+  cap_wasm_bg.wasm: 22608 B | sha256 e4f3c00246a7… | 基线一致 | 基线版本 0.0.8 | 脚本内嵌一致
+  hashwx.wasm: 12541 B | sha256 b1a0dbb3ef44… | 基线一致 | 脚本内嵌一致
+  求解测试: 通过 | 629 ms | token 58 字符 | stats made=1 failed=0 used=1
+
+【上游】tiagozip/cap
+  capd: 4.1.5 (2026-12-20) | 基线一致
+  widget: 0.1.69 (2026-12-18) | 基线一致
+  capjs-core: 0.1.26 (2026-12-18) | 基线一致
+  gate: 0.1.1 (2026-12-22) | 基线一致
+  最新 commit: d8bb2c9 (2026-12-22) fix(gate): stop crashes and policy bypasses, release 0.1.1 | 基线一致
+
+【结果】
+  检查执行：正常
+  与上次检查相比：首次检查，已记录当前状态
+  与发布基线相比：一致
+  通知：无变化 / 无异常
+
+结论：未发现更新，当前 Cap 状态与基线 / 上次检查一致。
+```
+
+> 上面是默认 `change` 模式下首次运行的示例：状态已记录，但因为没有变化或异常，所以不发送通知。如果设置 `GDIPU_CAP_CHECK_NOTIFY=always` 会每次都发送；设置为 `off` 时通知行显示「通知已关闭」。
+
+### 退出码与通知
+
+- **退出码 `0`**：检查流程正常执行（即使发现版本变化或基线不一致，也仍然返回 `0`）。
+- **退出码 `1`**：检查过程发生异常（例如网络请求失败、challenge 接口返回非 200、资源下载失败、求解测试失败等）。
+- 通知走青龙内置通知渠道（与报名脚本相同），也可以设置 `GDIPU_NOTIFY_CMD`；默认 `change` 模式下首次运行且基线一致时不通知，之后只在变化或异常时通知。
+- 状态文件只记录版本号、哈希、时间等元数据，**不包含学号、密码、JWT**；默认已被 `.gitignore` 忽略。
+- 如果脚本目录不可写（少数青龙部署方式），请把 `GDIPU_CAP_CHECK_STATE` 指到可写路径，或设为 `off`。
+
+### 发现更新时怎么办
+
+1. 先看「求解测试」是否仍然通过；通过说明当前报名脚本大概率还能用。
+2. 如果只是上游版本变化，而学校资源 / challenge 未变，通常不需要修改脚本，等仓库更新即可。
+3. 如果学校 challenge 结构、`behavior`、静态资源或 `bh` 变化，且求解测试失败，请先确认 `GDIPU_CAP_ENDPOINT` 是否仍正确，再关注仓库更新或在 GitHub 提 Issue。
+4. 检查频率不需要太高，每天一次或每周一次即可；频繁运行会增加学校验证服务请求次数。
+
+---
+
 ## 列表脚本命令行参数
 
 `gdipu_activity_list.js` 支持以下参数：
@@ -343,7 +451,7 @@ node gdipu_activity_list.js --capture="<抓包或响应文件>" --enroll
   notify "标题" "内容"
   ```
 
-- 触发时机：报名成功、未抢到汇总、脚本暂停提醒。
+- 触发时机：报名成功、未抢到汇总、脚本暂停提醒；以及运行 `gdipu_cap_check.js` 时首次检查、发现变化或检查异常。
 - 通知失败不会影响抢活动主流程。
 
 ---
@@ -412,12 +520,26 @@ GDIPU_BURST_WINDOW_MS=15000
 - 订阅方式：在「订阅管理」中运行一次订阅即可拉取最新版本。
 - 更新后建议先 `GDIPU_DRY_RUN=1` 演练一次。
 
+### 10. `gdipu_cap_check.js` 提示「发现更新」怎么办？
+
+先看「求解测试」结果：
+
+- **求解测试通过**：说明当前报名脚本仍能完成 Cap 验证，可以先继续使用；上游版本变化只是参考信息。
+- **求解测试失败**：说明学校验证流程可能已不兼容，先检查 `GDIPU_CAP_ENDPOINT` 是否正确，再等待仓库更新或在 GitHub 提 Issue。
+
+### 11. 检查脚本的「求解测试」显示跳过？
+
+- 默认 `GDIPU_CAP_CHECK_SOLVE=auto`：只有同目录存在 `gdipu_activity_enroll.js` 且能加载其 Cap 求解函数时才会测试；没有报名脚本时会显示「跳过」，属于正常情况。
+- 想关闭求解测试可设置 `GDIPU_CAP_CHECK_SOLVE=0`。
+- 如果设置了 `GDIPU_CAP_CHECK_SOLVE=1` 但没有报名脚本，检查脚本会报错并返回退出码 `1`。
+
 ---
 
 ## 安全与隐私
 
 - 脚本只直连学校网关和验证服务，不会把学号、密码、JWT 上传到任何第三方服务器。
-- 凭据只保存在青龙环境变量或本地 `token.txt` 中；`.gitignore` 已忽略 `token.txt`、`.env`、日志和抓包文件。
+- 凭据只保存在青龙环境变量或本地 `token.txt` 中；`.gitignore` 已忽略 `token.txt`、`.env`、日志、抓包文件和 Cap 检查状态文件。
+- `gdipu_cap_check.js` 只读取公开验证接口与 GitHub 公开 API，不需要账号密码；其状态文件只保存版本、哈希、时间等元数据，不包含学号、密码或 JWT。
 - **请勿**将 `token.txt`、抓包文件、环境变量截图、含 JWT 的日志提交到 GitHub 或公开分享。
 - 开源仓库中不包含任何个人账号、密码或 JWT。
 

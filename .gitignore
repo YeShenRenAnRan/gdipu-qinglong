@@ -8,3 +8,6 @@ node_modules/
 capture*.txt
 request*.txt
 decrypted_response*.json
+
+# Cap 检查脚本的本地状态（版本/哈希/时间元数据）
+gdipu_cap_check_state*.json

@@ -1560,7 +1560,7 @@ async function main() {
 module.exports = {
   CapPool, capForgeInstr, capMakeData, capCanon, burst, classifyEnroll,
   encryptBody, rawPost, syncClock, serverNow, getClockOffset: () => clockOffset,
-  makeBucket, groupByStart, num,
+  makeBucket, groupByStart, num, HASHWX_B64, CAP_POW_B64,
 };
 
 if (require.main === module) {
