@@ -37,8 +37,8 @@
  *   GDIPU_MIN_LEFT       名额剩余下限，低于则不抢，默认 1
  *   GDIPU_MULTI          first=抢到任一即停（默认） / all=每个都抢
  *   GDIPU_SAME_TIME_MS   报名开始时间相差多少 ms 以内算"同一波并发抢"，默认 1500
- *   GDIPU_PAUSE_OVER_MS  距下一波待命点超过多少 ms 就暂停脚本，默认 3600000（1 小时）
- *   GDIPU_PAUSE_EXIT     1 = 暂停改为直接退出进程，默认 0 睡眠等待
+ *   GDIPU_PAUSE_OVER_MS  距下一波待命点超过多少 ms 就退出/暂停，默认 900000（15 分钟）
+ *   GDIPU_PAUSE_EXIT     1 = 直接退出进程等待下次定时任务拉起（默认），0 = 睡眠等待到点恢复
  *   GDIPU_RECHECK        1 = 开炸前复核活动详情对齐时间/名额，默认 1
  *   GDIPU_TZ             服务器时区偏移，默认 +08:00
  *   GDIPU_DRY_RUN        1 = 演练（对时+倒计时+分波，不真发报名），默认 0
@@ -1130,27 +1130,28 @@ function groupByStart(targets, tolMs) {
 }
 
 // ##################################################################
-// ##  暂停 —— 距下一波待命点超过阈值就停摆，到点自动恢复
+// ##  等待处理 —— 距下一波待命点超过阈值就退出（默认）或睡眠，到点自动恢复
 // ##################################################################
 async function pauseUntil(until, tag, cfg, label) {
   const leftMs = until - serverNow();
-  log(tag, `⏸ 暂停：${label} 距待命点还有 ${(leftMs / 3600000).toFixed(2)} 小时，超过阈值 ${(cfg.pauseOverMs / 3600000).toFixed(2)} 小时`);
-  log(tag, `   目标恢复时间 ${ts2str(until)}（本机）`);
+  const fmtLeft = ms => ms >= 3600000 ? `${(ms / 3600000).toFixed(2)} 小时` : `${(ms / 60000).toFixed(1)} 分钟`;
+  log(tag, `⏸ 等待处理：${label} 距待命点还有 ${fmtLeft(leftMs)}，超过阈值 ${fmtLeft(cfg.pauseOverMs)}`);
+  log(tag, `   目标待命时间 ${ts2str(until)}（本机）`);
 
   if (cfg.pauseExit) {
-    log(tag, '   GDIPU_PAUSE_EXIT=1 → 直接退出进程，交给青龙定时任务下次拉起');
-    await notify('广轻抢活动·已暂停', `账号 ${tag}\n${label} 待命点 ${ts2str(until)}\n脚本退出，等待定时任务拉起`);
+    log(tag, '   GDIPU_PAUSE_EXIT=1（默认）→ 直接退出进程，交给下一次定时任务拉起');
+    await notify('广轻抢活动·脚本已退出', `账号 ${tag}\n${label} 待命点 ${ts2str(until)}\n距待命点超过阈值，脚本退出，等待下一次定时任务拉起`);
     process.exit(0);
   }
 
-  await notify('广轻抢活动·已暂停', `账号 ${tag}\n${label} 待命点 ${ts2str(until)}\n到点自动恢复`);
+  await notify('广轻抢活动·暂停等待', `账号 ${tag}\n${label} 待命点 ${ts2str(until)}\n到点自动恢复`);
   let lastBeat = 0;
   while (true) {
     const left = until - serverNow();
     if (left <= 0) break;
     if (serverNow() - lastBeat >= 1800000) {       // 每 30 分钟一条心跳
       lastBeat = serverNow();
-      log(tag, `⏸ 暂停中… 还剩 ${(left / 3600000).toFixed(2)} 小时`);
+      log(tag, `⏸ 暂停中… 还剩 ${fmtLeft(left)}`);
     }
     await sleep(Math.min(left, 1800000));
   }
@@ -1356,7 +1357,7 @@ async function runAccount(user, pass, cfg) {
   // ★★★ 核心调度：逐波执行
   //      · 波内 Promise.all 并发 —— 同一时间的两个活动同时开炸，谁先中谁算
   //      · 波间串行，按报名开始时间先后
-  //      · 进入下一波前若还差 > GDIPU_PAUSE_OVER_MS，脚本自动暂停，到点恢复
+  //      · 进入下一波前若还差 > GDIPU_PAUSE_OVER_MS，默认直接退出，等待下次定时任务拉起
   // ##################################################################
   const grabbed = [], failed = [];
   let abortAll = false;                       // 全局停火信号（抢到即停）
@@ -1455,7 +1456,7 @@ async function runAccount(user, pass, cfg) {
   // ---- 逐波启动 ----
   //  · 同一波的活动【同一时刻启动】→ 并发抢，谁也不等谁
   //  · 波间只按"待命点"先后触发，【不等待上一波轰炸结束】，避免上一波的 30s 窗口挡住下一波
-  //  · 距本波待命点超过 GDIPU_PAUSE_OVER_MS（默认 1 小时）→ 脚本暂停，到点自动恢复
+  //  · 距本波待命点超过 GDIPU_PAUSE_OVER_MS（默认 15 分钟）→ 默认直接退出，交给下一次定时任务
   const pending = [];
   for (let gi = 0; gi < groups.length; gi++) {
     const g = groups[gi];
@@ -1467,7 +1468,7 @@ async function runAccount(user, pass, cfg) {
       log(tag, `★ 该波有 ${g.items.length} 个活动同时开始 → 并发抢，不排队`);
     }
 
-    // ★ 暂停判定：本波待命点还远（默认 > 1 小时）→ 暂停脚本，到点自动恢复
+    // ★ 等待判定：本波待命点还远（默认 > 15 分钟）→ 默认直接退出（GDIPU_PAUSE_EXIT=0 时改为睡眠）
     if (Number.isFinite(g.T0)) {
       // 开了 Cap 盾时，待命点至少提前到 capLeadMs，保证 token 池有足够的预热时间
       const leadMs = Math.max(cfg.preStartMs, cfg.cap ? cfg.capLeadMs : 0);
@@ -1477,7 +1478,7 @@ async function runAccount(user, pass, cfg) {
         if (abortAll) break;
       } else {
         const waitLeft = standbyAt - serverNow();
-        log(tag, `距待命点 ${(waitLeft / 60000).toFixed(1)} 分钟，未超过暂停阈值，直接待命`);
+        log(tag, `距待命点 ${(waitLeft / 60000).toFixed(1)} 分钟，未超过退出阈值，直接待命`);
       }
     }
 
@@ -1525,8 +1526,8 @@ async function main() {
     tz: process.env.GDIPU_TZ || '+08:00',
     dryRun: process.env.GDIPU_DRY_RUN === '1',
     sameTimeMs: num(process.env.GDIPU_SAME_TIME_MS, 1500),       // 多久内算"同一波并发抢"
-    pauseOverMs: num(process.env.GDIPU_PAUSE_OVER_MS, 3600000),  // 距下一波 >1 小时则暂停
-    pauseExit: process.env.GDIPU_PAUSE_EXIT === '1',             // 1=暂停改为退出，交给定时任务
+    pauseOverMs: num(process.env.GDIPU_PAUSE_OVER_MS, 900000),   // 距下一波待命点 >15 分钟则退出/暂停
+    pauseExit: process.env.GDIPU_PAUSE_EXIT !== '0',             // 默认直接退出；0=睡眠等待到点恢复
     recheck: process.env.GDIPU_RECHECK !== '0',                  // 默认开炸前复核活动信息
     globalQps: num(process.env.GDIPU_GLOBAL_QPS, 0),             // 全活动合计 QPS 上限，0=不限
     // ★ 人机验证（Cap 盾）
@@ -1543,8 +1544,8 @@ async function main() {
     wid: wids.length ? wids : '(发现模式)', 关键词: keywords, 模式: cfg.multi,
     并发: cfg.concurrency, 待命提前: cfg.preStartMs, 开炸提前: cfg.burstAtMs,
     轰炸窗口: cfg.burstWindowMs, 限速: cfg.rateMs + 'ms', 全局QPS: cfg.globalQps || '不限',
-    同波容差: cfg.sameTimeMs + 'ms', 暂停阈值: (cfg.pauseOverMs / 3600000).toFixed(1) + '小时',
-    暂停方式: cfg.pauseExit ? '退出进程' : '睡眠等待', 出发前复核: cfg.recheck,
+    同波容差: cfg.sameTimeMs + 'ms', 等待阈值: (cfg.pauseOverMs / 60000).toFixed(0) + '分钟',
+    超阈值处理: cfg.pauseExit ? '直接退出' : '睡眠等待', 出发前复核: cfg.recheck,
     请求上限: cfg.maxRequests, 演练: cfg.dryRun,
     人机验证: cfg.cap ? `开（提前 ${cfg.capLeadMs / 1000}s，池上限 ${cfg.capPoolMax}，线程 ${cfg.capWorkers}，流水线 ${cfg.capConcurrency}）` : '关',
   }));
@@ -1558,7 +1559,7 @@ async function main() {
 }
 
 module.exports = {
-  CapPool, capForgeInstr, capMakeData, capCanon, burst, classifyEnroll,
+  CapPool, capForgeInstr, capMakeData, capCanon, burst, classifyEnroll, pauseUntil,
   encryptBody, rawPost, syncClock, serverNow, getClockOffset: () => clockOffset,
   makeBucket, groupByStart, num, HASHWX_B64, CAP_POW_B64,
 };
