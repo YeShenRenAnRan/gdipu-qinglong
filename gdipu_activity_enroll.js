@@ -6,15 +6,19 @@
  *   Node 18+（青龙面板自带）。
  *
  * 【本版新增 · 自动通过真人验证（Cap 盾）】
- *   报名接口 addActivityEnrollApply 新增了 Cap 人机验证，必须在请求体里带上
- *   capToken（一次一用，由 verify.gdipu.edu.cn 的 challenge/redeem 流程签发）。
+ *   报名接口现在采用「人机验证换票」流程：
+ *     1) 先调用 issueEnrollTicket({ relActivityWid, capToken })，用一次性 capToken
+ *        换取一次性报名票据 enrollTicket；
+ *     2) 再调用 addActivityEnrollApply({ relActivityWid, studentTeacherId, enrollTicket })
+ *        提交报名（不再直接带 capToken）。
+ *   capToken 一次一用，由 verify.gdipu.edu.cn 的 challenge/redeem 流程签发。
  *   本脚本已把整套求解逻辑内嵌进单文件，全自动完成：
  *     1) 后台 token 池：在报名开始前 GDIPU_CAP_LEAD_MS 开始，多线程并行求解
  *        新协议 SHA-256 PoW（challenge={c,s,d}，cap_wasm_bg.wasm 已内嵌；
  *        兼容旧协议 hashwx 工作量证明）+ 伪造 instrumentation 校验，
  *        持续向 Cap 服务换取 capToken 存进池子。
- *     2) 开炸时每个报名请求从池子取一个新 token，随
- *        { relActivityWid, studentTeacherId, capToken } 一起 SM4 加密后发出。
+ *     2) 开炸时每个 worker 从池子取一个新 token，先调 issueEnrollTicket 换票，
+ *        再立即带 { relActivityWid, studentTeacherId, enrollTicket } 报名。
  *     3) 池子空了就等新 token（约 1 token/秒/台机器的极限），拿不到时不会空发。
  *   同一台机器上的所有账号、所有波次共用同一个 token 池（token 与账号无关）。
  *
@@ -44,7 +48,7 @@
  *   GDIPU_DRY_RUN        1 = 演练（对时+倒计时+分波，不真发报名），默认 0
  *   GDIPU_NOTIFY_CMD     可选：通知命令（青龙 notify 等）
  *   ── 人机验证（Cap 盾）相关 ──
- *   GDIPU_CAP            1 = 自动过人机验证（默认），0 = 关闭（回到旧行为）
+ *   GDIPU_CAP            1 = 自动过人机验证（默认），0 = 关闭（旧流程，仅调试用；新流程下会报请先完成人机验证）
  *   GDIPU_CAP_LEAD_MS    报名开始前多少 ms 开始预生成 token，默认 120000
  *   GDIPU_CAP_POOL_MAX   预生成 token 池上限，默认 120
  *   GDIPU_CAP_WORKERS    求解线程数，默认 min(12, CPU核数)
@@ -1166,10 +1170,12 @@ async function pauseUntil(until, tag, cfg, label) {
  */
 async function burst(pre, T0, cfg, tag, shouldStop = () => false, bucket = null, capPool = null) {
   const startAt = (Number.isFinite(T0) ? T0 : serverNow()) - cfg.burstAtMs;
+  const capLeadAt = Number.isFinite(T0) ? T0 - cfg.capLeadMs : -Infinity;
 
-  // 先精确等到开炸时刻
+  // 先精确等到开炸时刻（同时保证 Cap 池按 capLeadMs 准时开始预热）
   while (true) {
     if (shouldStop()) { log(tag, '⏹ 同波其他活动已抢到，放弃本活动'); return { kind: 'ABORT' }; }
+    if (cfg.cap && capPool && serverNow() >= capLeadAt) capPool.fill(cfg.capPoolMax);
     const left = startAt - serverNow();
     if (left <= 0) break;
     if (left > 200) await sleep(Math.min(left - 50, 200));
@@ -1189,13 +1195,21 @@ async function burst(pre, T0, cfg, tag, shouldStop = () => false, bucket = null,
   if (cfg.dryRun) { log(tag, '演练模式：不实际发送报名请求'); return { kind: 'DRY' }; }
 
   let stop = false, result = null;
-  const stat = { sent: 0, ok: 0, early: 0, full: 0, fail: 0, capUsed: 0, capFail: 0 };
+  const stat = { sent: 0, ticketSent: 0, ok: 0, early: 0, full: 0, fail: 0, capUsed: 0, capFail: 0 };
   let capWarned = false;
   const failSeen = new Map();
   const noteFail = (key, text) => {
     if (failSeen.size >= 5 || failSeen.has(key)) return;
     failSeen.set(key, 1);
     log(tag, text);
+  };
+
+  // 用一次性 capToken 换取一次性报名票据（H5 新流程：先换票，再报名）
+  const issueTicket = async (capTok) => {
+    const r = await rawPost('/api/student/activity/issueEnrollTicket',
+      encryptBody({ relActivityWid: pre.wid, capToken: capTok }, pre.token), pre.token, pre.menuAddress);
+    const ticket = r && r.code === '0' && r.data && typeof r.data === 'object' ? r.data.ticket : '';
+    return { ticket: ticket || '', raw: r, msg: enrollMsg(r) };
   };
 
   const worker = async () => {
@@ -1214,10 +1228,38 @@ async function burst(pre, T0, cfg, tag, shouldStop = () => false, bucket = null,
             continue;
           }
           stat.capUsed++;
+          stat.ticketSent++;
+          let tRes;
+          try {
+            tRes = await issueTicket(capTok);
+          } catch (e) {
+            stat.capFail++;
+            stat.fail++;
+            noteFail('ticket-err:' + (e && e.message), `✖ 换取报名票据异常：${e && e.message ? e.message : e}`);
+            if (cfg.rateMs > 0) await sleep(cfg.rateMs);
+            continue;
+          }
+          if (!tRes.ticket) {
+            const tmsg = tRes.msg || JSON.stringify(tRes.raw || {}).slice(0, 160);
+            if (/未开始|未到.*时间|报名.*开始/.test(tmsg)) {
+              stat.early++;
+              await sleep(cfg.rateMs || 10);
+              continue;
+            }
+            stat.capFail++;
+            stat.fail++;
+            noteFail('ticket:' + tmsg, `✖ 换取报名票据失败（capToken 可能无效）：${tmsg.slice(0, 160)}`);
+            if (!capWarned && /验证|人机|cap/i.test(tmsg)) {
+              capWarned = true;
+              log(tag, `⚠ 网关返回验证相关错误（capToken 可能无效）：${tmsg.slice(0, 80)}`);
+            }
+            if (cfg.rateMs > 0) await sleep(cfg.rateMs);
+            continue;
+          }
           bodyHex = encryptBody({
             relActivityWid: pre.wid,
             studentTeacherId: pre.userId,
-            capToken: capTok,
+            enrollTicket: tRes.ticket,
           }, pre.token);
         }
         stat.sent++;
@@ -1418,6 +1460,9 @@ async function runAccount(user, pass, cfg) {
         log(ttag, `  进入待命（距开始 ${((t.T0 - serverNow()) / 1000).toFixed(2)} 秒）`);
       }
 
+      // 到点后立即启动 Cap 池（上面等待循环可能在 capLeadAt 到点那一刻刚好 break，没来得及 fill）
+      if (cfg.cap && capPool && serverNow() >= capLeadAt) capPool.fill(cfg.capPoolMax);
+
       // --- 3) 换新 token（8 小时有效期，单飞）+ 预热连接 ---
       tk = await freshToken();
       for (let i = 0; i < 3; i++) {
@@ -1425,14 +1470,14 @@ async function runAccount(user, pass, cfg) {
         try { await getInfo(tk, t.wid); } catch {}
       }
 
-      // --- 4) 组装报名请求（cap 开启时 body 每请求现加密并带 capToken）---
+      // --- 4) 组装报名请求（cap 开启时每个请求：capToken 换票 → 带 enrollTicket 报名）---
       const pre = {
         urlPath: '/api/student/activity/addActivityEnrollApply',
         bodyHex: encryptBody({ relActivityWid: t.wid, studentTeacherId: userId }, tk),
         wid: t.wid, userId, token: tk, menuAddress: MENU_DETAIL,
       };
       log(ttag, cfg.cap
-        ? `  报名请求已就绪（每请求带一次性 capToken；池内就绪 ${capPool ? capPool.tokens.length : 0}）`
+        ? `  报名请求已就绪（每请求：一次性 capToken 换 ticket 后报名；池内就绪 ${capPool ? capPool.tokens.length : 0}）`
         : `  报名 body 已预加密 (${pre.bodyHex.length} 字符)`);
 
       // --- 5) 卡点轰炸 ---

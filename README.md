@@ -15,13 +15,13 @@
 | 脚本 | 作用 | 主要能力 |
 | --- | --- | --- |
 | [`gdipu_activity_list.js`](gdipu_activity_list.js) | 查活动、查报名时间、获取活动 `wid` | 未来 30 天活动列表；关键词 / 日期 / 仅报名中筛选；`--enroll` 报名时间表；`--json`；`--capture` 离线解码抓包 |
-| [`gdipu_activity_enroll.js`](gdipu_activity_enroll.js) | 卡点抢活动报名 | 多账号自动登录、服务器对时、按报名开始时间分波并发、自动通过 Cap 人机验证、开炸前复核、通知推送、演练模式 |
+| [`gdipu_activity_enroll.js`](gdipu_activity_enroll.js) | 卡点抢活动报名 | 多账号自动登录、服务器对时、按报名开始时间分波并发、自动通过 Cap 人机验证（capToken 换报名 ticket）、开炸前复核、通知推送、演练模式 |
 | [`gdipu_cap_check.js`](gdipu_cap_check.js) | 检查 Cap 验证服务与上游是否有更新 | 学校 challenge / JWT / 静态资源哈希检查、实际求解测试、上游 releases / commit 检查、与基线及上次状态对比、变化通知；不需要账号密码 |
 
 - **单文件、零第三方依赖**：只使用 Node.js 内置模块（`crypto` / `zlib` / `os` / `worker_threads` / `fetch`），不需要 `npm install`。
 - **多账号**：`GDIPU_USER` / `GDIPU_PASS` 用 `&` 或换行分隔，一一对应。
 - **统一前缀**：所有环境变量统一使用 `GDIPU_` 前缀（旧版 `GDIP_` 前缀已废弃，升级时请一并修改）。
-- **自动过人机验证**：内置 Cap 盾求解逻辑，支持新协议 SHA-256 PoW 与旧协议 hashwx，报名前多线程预热一次性 `capToken` 池。
+- **自动过人机验证**：内置 Cap 盾求解逻辑，支持新协议 SHA-256 PoW 与旧协议 hashwx，报名前多线程预热一次性 `capToken` 池；开炸时每个请求先用 `capToken` 调 `issueEnrollTicket` 换取一次性 `enrollTicket`，再带 `enrollTicket` 提交报名。
 - **Cap 更新监控**：`gdipu_cap_check.js` 可定时检查学校验证服务与上游 [`tiagozip/cap`](https://github.com/tiagozip/cap) 是否有变化，只在变化或异常时提醒。
 - **通知**：调用青龙内置通知（兼容旧版 `$notification` 与新版 `QLAPI.systemNotify`），也可通过 `GDIPU_NOTIFY_CMD` 自定义通知命令。
 - **安全默认**：支持 `GDIPU_DRY_RUN=1` 演练模式，不实际发送报名请求。
@@ -243,7 +243,7 @@ task gdipu_activity_enroll.js now
 - 在青龙面板「定时任务」中点击对应任务的「日志」，查看本次运行结果。
 - 看到 `✔ 报名成功` 或 `✔ 此前已报名` 即表示成功。
 - 如果配置了青龙通知（系统设置 → 通知设置），脚本会在抢到 / 未抢到 / 脚本退出等待或暂停时发送通知。
-- 没有抢到时可查看日志中的失败原因：`FULL`（名额已满）、`EARLY`（未到时间）、`CLOSED`（已截止）、`TIMEOUT`（等待 capToken 超时）等。
+- 没有抢到时可查看日志中的失败原因：`FULL`（名额已满）、`EARLY`（未到时间）、`CLOSED`（已截止）、`TIMEOUT`（等待 capToken 超时）、`capFail`（换票失败或人机验证未通过）等。
 
 ### 第 7 步：定期检查 Cap 是否更新（可选）
 
@@ -273,7 +273,7 @@ task gdipu_activity_enroll.js now
 12:25:00  任务启动，读取环境变量，自动登录，校准服务器时钟
 12:28:00  进入待命并开始预热 Cap token 池（Cap 默认提前 120 秒；关闭 Cap 时按 GDIPU_PRE_START_MS 提前 60 秒）
 12:28:00  刷新 JWT、预取活动详情并复核名额、预加密报名请求
-12:29:59.9 开始发送报名请求（提前 100 毫秒，并发 worker + 一次性 capToken）
+12:29:59.9 开始发送报名请求（提前 100 毫秒，并发 worker：一次性 capToken 换票后报名）
 12:30:00  报名开始，持续尝试直到成功 / 满员 / 截止 / 超过轰炸窗口
 ```
 
@@ -322,7 +322,7 @@ task gdipu_activity_enroll.js now
 
 | 变量名 | 默认值 | 说明 |
 | --- | --- | --- |
-| `GDIPU_CAP` | `1` | `1` = 自动过人机验证；`0` = 关闭（仅在确认不需要验证或调试时使用） |
+| `GDIPU_CAP` | `1` | `1` = 自动过人机验证；`0` = 关闭（旧流程，仅调试用；当前报名接口需要换票，关闭后会返回「请先完成人机验证」） |
 | `GDIPU_CAP_LEAD_MS` | `120000` | 报名开始前多少毫秒开始预热 token 池 |
 | `GDIPU_CAP_POOL_MAX` | `120` | 预生成 token 池上限 |
 | `GDIPU_CAP_WORKERS` | `min(12, CPU核数)` | 求解线程数 |
@@ -347,7 +347,7 @@ task gdipu_activity_enroll.js now
 | 上游版本 | 查询 [`tiagozip/cap`](https://github.com/tiagozip/cap) 的最新 releases（`capd` / `widget` / `capjs-core` / `gate`）与最新 commit |
 | 变化对比 | 与脚本内置的发布基线、上次检查的状态文件对比，列出发生变化的检查项 |
 
-> **学校版本和上游版本不一致是正常的。** 例如学校当前仍是 `widget 0.1.66`，而上游最新是 `0.1.69`，这表示学校还没升级，并不代表你的脚本需要立刻修改。脚本是否还能用，以「求解测试」结果为准。
+> **学校版本和上游版本不一致是正常的。** 例如学校当前仍是 `widget 0.1.66`，而上游最新是 `0.1.70`（`capd 4.2.0`），这表示学校还没升级，并不代表你的脚本需要立刻修改。脚本是否还能用，以「求解测试」结果为准。
 
 ### 环境变量
 
@@ -480,8 +480,10 @@ node gdipu_activity_list.js --capture="<抓包或响应文件>" --enroll
 ### 4. Cap 人机验证相关
 
 - 默认 `GDIPU_CAP=1` 自动开启，**不需要手动填任何验证码**。
+- 当前报名流程是「换票」：先用一次性 `capToken` 调 `issueEnrollTicket` 换取一次性 `enrollTicket`，再带 `enrollTicket` 调 `addActivityEnrollApply`。旧版脚本把 `capToken` 直接放在报名请求里，会收到「请先完成人机验证」，请更新到最新版脚本。
 - 必须提前至少 `GDIPU_CAP_LEAD_MS`（默认 2 分钟）启动任务，推荐提前 3~5 分钟。
 - 日志提示「等待 capToken 超时」：说明 token 池还没预热够，或机器 CPU 不足。可以适当增大 `GDIPU_CAP_WORKERS`、提前启动时间，或降低并发 `GDIPU_CONCURRENCY`。
+- 日志提示「换取报名票据失败」或仍提示「请先完成人机验证」：先运行 `gdipu_cap_check.js` 确认求解测试通过；如果求解测试正常但换票仍失败，可能是学校升级了报名换票接口，需要按最新 H5 流程更新脚本。
 - 如果学校更换了验证服务地址，请更新 `GDIPU_CAP_ENDPOINT`。
 - 只有在确认接口不需要验证或排查问题时才设置 `GDIPU_CAP=0`。
 
