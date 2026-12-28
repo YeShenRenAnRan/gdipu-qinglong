@@ -73,13 +73,25 @@ gdipu-qinglong/
 
 1. 青龙面板 → 「订阅管理」→ 新建订阅：
    - 名称：`gdipu-qinglong`
-   - 类型：`Public repository`（公开仓库）
+   - 类型：`公开仓库` / `Public repository`
    - URL：`https://github.com/YeShenRenAnRan/gdipu-qinglong.git`
    - 分支：`main`
    - 定时规则：`0 0 * * *`（每天同步一次即可）
    - 白名单：`gdipu_`
    - 文件扩展名：`js`
 2. 保存后手动运行一次订阅，脚本会出现在「脚本管理」中。
+
+> **订阅自动添加的任务**：新版青龙的订阅默认开启「自动添加任务」，会读取脚本头部的注释自动创建以下任务：
+>
+> | 任务名称 | 脚本 | 默认定时规则 |
+> | --- | --- | --- |
+> | `核对cap` | `gdipu_cap_check.js` | `0 9 * * *`（每天 09:00） |
+> | `查看活动列表` | `gdipu_activity_list.js` | `0 8 * * *`（每天 08:00） |
+> | `抢活动` | `gdipu_activity_enroll.js` | `26,56 * * * *`（每小时 26 分、56 分） |
+>
+> 自动添加的「抢活动」命令默认没有 `now`，请在任务编辑里把命令改成 `task <脚本路径>/gdipu_activity_enroll.js now`，跳过青龙随机延迟。路径以「脚本管理」中显示的实际目录为准（不同青龙版本可能是 `gdipu-qinglong/` 或 `YeShenRenAnRan_gdipu-qinglong_main/`）。
+>
+> 如果订阅已经自动生成过旧任务（例如名字是 `gdipu_activity_enroll.js`、`w, name` 等），**先删除旧任务，再重新运行一次订阅**，就会按新名称和定时规则重新创建；也可以直接在定时任务里手动修改名称和定时规则。
 
 > 不同青龙版本的订阅字段名称可能略有差异（如「分支 / Branch」「文件扩展名 / File extension」）。旧版青龙也可以在容器内执行：
 > `ql repo https://github.com/YeShenRenAnRan/gdipu-qinglong.git "gdipu_" "" "" main "js"`
@@ -206,11 +218,13 @@ task gdipu_activity_enroll.js now
 
 | 字段 | 填写内容 |
 | --- | --- |
-| 名称 | `广轻抢活动` |
-| 命令 | `task gdipu_activity_enroll.js now` |
-| 定时规则 | 报名开始前 3~5 分钟（见下方示例） |
+| 名称 | `抢活动` |
+| 命令 | `task gdipu_activity_enroll.js now`（订阅自动创建的任务，在命令末尾补上 `now`；路径以脚本管理显示为准） |
+| 定时规则 | `26,56 * * * *`（每小时 26 分、56 分各执行一次；也可按活动时间自定义） |
 
-**定时规则示例**（青龙使用面板时区，通常为 Asia/Shanghai）：
+> 仓库脚本头部已经写入了青龙自动任务元数据，订阅自动创建的「抢活动」任务默认就是 `26,56 * * * *`。这个规则会在每个整点、半点的活动前 4 分钟拉起（例如 10:00 开始的活动由 09:56 的任务拉起），足够完成默认 2 分钟的 Cap 预热。若活动恰好在 `:26` 或 `:56` 开报，该规则会卡点启动、没有预热时间，建议临时加一条提前 3~5 分钟的任务。
+
+**其他定时规则示例**（青龙使用面板时区，通常为 Asia/Shanghai）：
 
 | 报名开始时间 | 建议定时规则（5 段：分 时 日 月 周） | 说明 |
 | --- | --- | --- |
@@ -251,7 +265,7 @@ task gdipu_activity_enroll.js now
 
 | 字段 | 填写内容 |
 | --- | --- |
-| 名称 | `广轻 Cap 更新检查` |
+| 名称 | `核对cap` |
 | 命令 | `task gdipu_cap_check.js` |
 | 定时规则 | `0 9 * * *`（每天 09:00 检查一次，可按需调整） |
 

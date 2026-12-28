@@ -1,3 +1,9 @@
+/*
+ * 青龙订阅「自动添加任务」元数据（仅注释，供订阅同步解析）
+ * new Env('抢活动')
+ * name: 抢活动
+ * cron: 26,56 * * * *
+ */
 /**
  * 广轻智慧校园 · 卡点抢活动（青龙面板 · 单文件零依赖版 · 自动过人机验证 Cap 盾）
  * ==================================================================
@@ -1375,7 +1381,7 @@ async function runAccount(user, pass, cfg) {
       if (info.isEnroll === 'Y') { log(tag, '    → 已报名，跳过'); continue; }
       if (Number.isFinite(T1) && serverNow() > T1) { log(tag, '    → 报名已结束，跳过'); continue; }
       if (left !== null && left < cfg.minLeft) { log(tag, `    → 剩余 ${left} < 阈值 ${cfg.minLeft}，跳过`); continue; }
-      targets.push({ wid: w, name: nm, T0, T1, a, left });
+      targets.push({ wid: w, title: nm, T0, T1, a, left });
     } catch (e) {
       log(tag, `· wid=${w} 查询失败: ${e && e.message ? e.message : e}`);
     }
@@ -1392,7 +1398,7 @@ async function runAccount(user, pass, cfg) {
   groups.forEach((g, i) => {
     const when = Number.isFinite(g.T0) ? ts2str(g.T0) : '时间未知';
     log(tag, `  第 ${i + 1} 波 · ${when} · ${g.items.length} 个活动${g.items.length > 1 ? '（并发抢）' : ''}`);
-    g.items.forEach(t => log(tag, `      · ${t.name}  wid=${t.wid}  剩余名额 ${t.left ?? '不限'}`));
+    g.items.forEach(t => log(tag, `      · ${t.title}  wid=${t.wid}  剩余名额 ${t.left ?? '不限'}`));
   });
 
   // ##################################################################
@@ -1406,7 +1412,7 @@ async function runAccount(user, pass, cfg) {
 
   // ---- 单个活动：复核 → 待命 → 刷 token → 预加密 → 卡点轰炸 ----
   const runOne = async (t) => {
-    const ttag = `${tag}[${t.name}]`;
+    const ttag = `${tag}[${t.title}]`;
     try {
       if (abortAll) return;
 
@@ -1483,17 +1489,17 @@ async function runAccount(user, pass, cfg) {
       // --- 5) 卡点轰炸 ---
       const res = await burst(pre, t.T0, cfg, ttag, () => abortAll, bucket, capPool);
       if (res.kind === 'OK' || res.kind === 'DONE') {
-        grabbed.push(`${t.name}（${res.msg}）`);
+        grabbed.push(`${t.title}（${res.msg}）`);
         if (cfg.multi !== 'all') abortAll = true;      // 默认：抢到任一个就停掉其他（含同波）
-        await notify('广轻抢活动成功', `账号 ${user}\n活动 ${t.name}\n${res.msg}`);
+        await notify('广轻抢活动成功', `账号 ${user}\n活动 ${t.title}\n${res.msg}`);
       } else if (res.kind === 'ABORT') {
         log(ttag, '  已放弃（其他活动抢到）');
       } else if (res.kind !== 'DRY') {
-        failed.push(`${t.name}（${res.kind}）`);
+        failed.push(`${t.title}（${res.kind}）`);
         log(ttag, `  未抢到：${res.kind}`, res.stat ? JSON.stringify(res.stat) : (res.msg || ''));
       }
     } catch (e) {
-      failed.push(`${t.name}（异常）`);
+      failed.push(`${t.title}（异常）`);
       log(ttag, `  异常：${e && e.message ? e.message : e}`);
     }
   };
@@ -1508,7 +1514,7 @@ async function runAccount(user, pass, cfg) {
     if (abortAll) break;
     const label = `第 ${gi + 1}/${groups.length} 波`;
 
-    log(tag, `\n===== ${label}：${g.items.map(t => t.name).join(' + ')} =====`);
+    log(tag, `\n===== ${label}：${g.items.map(t => t.title).join(' + ')} =====`);
     if (g.items.length > 1) {
       log(tag, `★ 该波有 ${g.items.length} 个活动同时开始 → 并发抢，不排队`);
     }
